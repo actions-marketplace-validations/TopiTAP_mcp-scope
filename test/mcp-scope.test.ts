@@ -1197,6 +1197,7 @@ describe('mcp-scope doctor & Official MCP Registry readiness', () => {
     const serverManifest = JSON.parse(readFileSync(resolve(PROJECT_ROOT, 'server.json'), 'utf8')) as {
       $schema: string;
       name: string;
+      description: string;
       version: string;
       repository: { url: string; source: string };
       packages: Array<{
@@ -1209,6 +1210,7 @@ describe('mcp-scope doctor & Official MCP Registry readiness', () => {
     };
 
     assert.ok(serverManifest.$schema.includes('modelcontextprotocol.io/schemas/'));
+    assert.ok(serverManifest.description.length <= 100);
     assert.equal(serverManifest.name, pkg.mcpName);
     assert.equal(serverManifest.version, pkg.version);
     assert.equal(serverManifest.repository.source, 'github');
