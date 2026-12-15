@@ -296,3 +296,5 @@ steps:
 ## License
 
 MIT © [Hamza Qasim (TopiTAP)](https://github.com/TopiTAP)
+
+[![Scope MCP server](https://mcprush.com/badge/topitap-scope-mcp/card.svg)](https://mcprush.com/to/topitap-scope-mcp?ref=badge)
