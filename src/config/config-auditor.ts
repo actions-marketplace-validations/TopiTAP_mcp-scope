@@ -128,6 +128,15 @@ export function isLocalhostUrl(rawUrl: string): boolean {
   }
 }
 
+function entryUrl(entry: McpConfigServerEntry): string | undefined {
+  for (const candidate of [entry.url, entry.httpUrl, entry.serverUrl]) {
+    if (typeof candidate === 'string' && candidate.trim().length > 0) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
 export function discoverMcpConfigPaths(cwd = process.cwd(), homeDir = homedir()): string[] {
   const candidates = [
     join(cwd, '.mcp.json'),
@@ -135,6 +144,9 @@ export function discoverMcpConfigPaths(cwd = process.cwd(), homeDir = homedir())
     join(cwd, '.cursor', 'mcp.json'),
     join(homeDir, '.cursor', 'mcp.json'),
     join(homeDir, '.claude.json'),
+    join(homeDir, '.codeium', 'windsurf', 'mcp_config.json'),
+    join(cwd, '.gemini', 'settings.json'),
+    join(homeDir, '.gemini', 'settings.json'),
   ];
 
   if (process.platform === 'win32' && process.env.APPDATA) {
@@ -161,6 +173,15 @@ export function identifyMcpConfigClient(
   if (abs === resolve(cwd, '.cursor', 'mcp.json')) return 'Cursor (project .cursor/mcp.json)';
   if (abs === resolve(homeDir, '.cursor', 'mcp.json')) return 'Cursor (global ~/.cursor/mcp.json)';
   if (abs === resolve(homeDir, '.claude.json')) return 'Claude Code (~/.claude.json)';
+  if (abs === resolve(homeDir, '.codeium', 'windsurf', 'mcp_config.json')) {
+    return 'Windsurf (~/.codeium/windsurf/mcp_config.json)';
+  }
+  if (abs === resolve(cwd, '.gemini', 'settings.json')) {
+    return 'Gemini CLI (project .gemini/settings.json)';
+  }
+  if (abs === resolve(homeDir, '.gemini', 'settings.json')) {
+    return 'Gemini CLI (~/.gemini/settings.json)';
+  }
   if (abs.toLowerCase().endsWith('claude_desktop_config.json')) return 'Claude Desktop';
   return 'MCP Config';
 }
@@ -211,7 +232,8 @@ export async function auditConfigFile(
 
     const disabled = Boolean(entry.disabled);
     const hasCommand = typeof entry.command === 'string' && entry.command.trim().length > 0;
-    const hasUrl = typeof entry.url === 'string' && entry.url.trim().length > 0;
+    const remoteUrl = entryUrl(entry);
+    const hasUrl = remoteUrl !== undefined;
     const transport: ConfigServerAuditSummary['transport'] = hasCommand
       ? 'stdio'
       : hasUrl
@@ -281,13 +303,13 @@ export async function auditConfigFile(
     }
 
     // CFG-005: Plaintext HTTP URL
-    if (hasUrl && entry.url && /^http:\/\//i.test(entry.url) && !isLocalhostUrl(entry.url)) {
+    if (remoteUrl && /^http:\/\//i.test(remoteUrl) && !isLocalhostUrl(remoteUrl)) {
       findings.push({
         ruleId: 'CFG-005',
         category: 'config',
         severity: 'medium',
         target: `server:${serverName}`,
-        message: `Remote server "${serverName}" uses unencrypted HTTP (${entry.url}).`,
+        message: `Remote server "${serverName}" uses unencrypted HTTP (${remoteUrl}).`,
         suggestion: 'Use https:// for non-localhost remote MCP endpoints.',
       });
     }
@@ -296,7 +318,7 @@ export async function auditConfigFile(
       name: serverName,
       transport,
       command: entry.command,
-      url: entry.url,
+      url: remoteUrl,
       disabled,
     };
 
@@ -311,7 +333,7 @@ export async function auditConfigFile(
             env: entry.env,
             timeoutMs: options.timeoutMs,
           });
-        } else if (transport === 'http' && entry.url) {
+        } else if (transport === 'http' && remoteUrl) {
           const mode: HttpTransportMode =
             entry.type === 'sse'
               ? 'sse'
@@ -319,7 +341,7 @@ export async function auditConfigFile(
                 ? 'streamable-http'
                 : 'auto';
           snapshot = await inspectHttpServer({
-            url: entry.url,
+            url: remoteUrl,
             headers: entry.headers,
             transport: mode,
             timeoutMs: options.timeoutMs,

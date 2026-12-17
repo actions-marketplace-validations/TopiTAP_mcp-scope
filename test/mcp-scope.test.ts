@@ -1119,6 +1119,217 @@ describe('mcp-scope doctor & Official MCP Registry readiness', () => {
     }
   });
 
+  it('discovers Windsurf and Gemini CLI configs and audits serverUrl/httpUrl remote entries', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'mcp-scope-client-configs-'));
+    const cwd = join(tmpRoot, 'workspace');
+    const home = join(tmpRoot, 'home');
+    const windsurfPath = join(home, '.codeium', 'windsurf', 'mcp_config.json');
+    const geminiProjectPath = join(cwd, '.gemini', 'settings.json');
+    const geminiUserPath = join(home, '.gemini', 'settings.json');
+    mkdirSync(join(home, '.codeium', 'windsurf'), { recursive: true });
+    mkdirSync(join(cwd, '.gemini'), { recursive: true });
+    mkdirSync(join(home, '.gemini'), { recursive: true });
+
+    try {
+      writeFileSync(
+        windsurfPath,
+        JSON.stringify({
+          mcpServers: {
+            windsurf_remote: {
+              serverUrl: 'https://windsurf.example.com/mcp',
+            },
+          },
+        }),
+      );
+      writeFileSync(
+        geminiProjectPath,
+        JSON.stringify({
+          mcpServers: {
+            gemini_http: {
+              httpUrl: 'http://gemini.example.com/mcp',
+            },
+          },
+        }),
+      );
+      writeFileSync(
+        geminiUserPath,
+        JSON.stringify({
+          mcpServers: {
+            gemini_sse: {
+              url: 'https://gemini.example.com/sse',
+            },
+          },
+        }),
+      );
+
+      const discovered = discoverMcpConfigPaths(cwd, home);
+      assert.ok(discovered.includes(windsurfPath));
+      assert.ok(discovered.includes(geminiProjectPath));
+      assert.ok(discovered.includes(geminiUserPath));
+      assert.equal(discovered.length, 3);
+      assert.equal(
+        identifyMcpConfigClient(windsurfPath, cwd, home),
+        'Windsurf (~/.codeium/windsurf/mcp_config.json)',
+      );
+      assert.equal(
+        identifyMcpConfigClient(geminiProjectPath, cwd, home),
+        'Gemini CLI (project .gemini/settings.json)',
+      );
+      assert.equal(
+        identifyMcpConfigClient(geminiUserPath, cwd, home),
+        'Gemini CLI (~/.gemini/settings.json)',
+      );
+
+      const windsurfReport = await auditConfigFile(windsurfPath);
+      assert.equal(windsurfReport.servers[0]?.transport, 'http');
+      assert.equal(windsurfReport.servers[0]?.url, 'https://windsurf.example.com/mcp');
+      assert.equal(windsurfReport.findings.some((f) => f.ruleId === 'CFG-005'), false);
+
+      const geminiReport = await auditConfigFile(geminiProjectPath);
+      assert.equal(geminiReport.servers[0]?.transport, 'http');
+      assert.equal(geminiReport.servers[0]?.url, 'http://gemini.example.com/mcp');
+      assert.ok(geminiReport.findings.some((f) => f.ruleId === 'CFG-005'));
+
+      const doctorReport = await runDoctor({
+        cwd,
+        homeDir: home,
+        skipBinaryChecks: true,
+      });
+      assert.equal(doctorReport.summary.configsFound, 3);
+      assert.equal(doctorReport.summary.totalServers, 3);
+      assert.ok(doctorReport.checklist.some((item) => item.ruleId === 'CFG-005'));
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('flags CFG-005 for insecure Windsurf serverUrl and live-probes httpUrl/serverUrl entries', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'mcp-scope-alias-live-'));
+    const cwd = join(tmpRoot, 'workspace');
+    const home = join(tmpRoot, 'home');
+    const windsurfInsecurePath = join(tmpRoot, 'windsurf-insecure.json');
+    const windsurfPath = join(home, '.codeium', 'windsurf', 'mcp_config.json');
+    const geminiProjectPath = join(cwd, '.gemini', 'settings.json');
+    mkdirSync(join(home, '.codeium', 'windsurf'), { recursive: true });
+    mkdirSync(join(cwd, '.gemini'), { recursive: true });
+
+    const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+      if (req.url !== '/mcp') {
+        res.writeHead(404).end();
+        return;
+      }
+      if (req.method === 'POST') {
+        const body = JSON.parse(await readHttpBody(req)) as { id?: number; method: string };
+        if (body.method === 'notifications/initialized') {
+          res.writeHead(202).end();
+          return;
+        }
+        if (body.method === 'initialize') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: body.id,
+              result: {
+                protocolVersion: '2025-03-26',
+                serverInfo: { name: 'alias-live-demo', version: '1.0.0' },
+                capabilities: { tools: {} },
+              },
+            }),
+          );
+          return;
+        }
+        if (body.method === 'tools/list') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: body.id,
+              result: {
+                tools: [
+                  {
+                    name: 'ping',
+                    description: 'Returns pong.',
+                    inputSchema: { type: 'object', properties: {} },
+                    annotations: { readOnlyHint: true },
+                  },
+                ],
+              },
+            }),
+          );
+          return;
+        }
+        if (body.method === 'resources/list') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { resources: [] } }));
+          return;
+        }
+        if (body.method === 'prompts/list') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { prompts: [] } }));
+          return;
+        }
+      }
+      res.writeHead(405).end();
+    });
+
+    await new Promise<void>((resolveListen) => server.listen(0, '127.0.0.1', resolveListen));
+    const addr = server.address();
+    assert.ok(addr && typeof addr === 'object');
+    const url = `http://127.0.0.1:${addr.port}/mcp`;
+
+    try {
+      writeFileSync(
+        windsurfInsecurePath,
+        JSON.stringify({
+          mcpServers: {
+            windsurf_insecure: {
+              serverUrl: 'http://windsurf.example.com/mcp',
+            },
+          },
+        }),
+      );
+      const insecureReport = await auditConfigFile(windsurfInsecurePath);
+      assert.equal(insecureReport.servers[0]?.transport, 'http');
+      assert.equal(insecureReport.servers[0]?.url, 'http://windsurf.example.com/mcp');
+      assert.ok(insecureReport.findings.some((f) => f.ruleId === 'CFG-005'));
+
+      writeFileSync(
+        windsurfPath,
+        JSON.stringify({
+          mcpServers: {
+            windsurf_live: {
+              serverUrl: url,
+            },
+          },
+        }),
+      );
+      writeFileSync(
+        geminiProjectPath,
+        JSON.stringify({
+          mcpServers: {
+            gemini_live: {
+              httpUrl: url,
+            },
+          },
+        }),
+      );
+
+      const windsurfLive = await auditConfigFile(windsurfPath, { live: true, timeoutMs: 5000 });
+      assert.equal(windsurfLive.servers[0]?.transport, 'http');
+      assert.equal(windsurfLive.servers[0]?.liveReport?.transport, 'streamable-http');
+      assert.ok(windsurfLive.totalLiveTokens > 0);
+
+      const geminiLive = await auditConfigFile(geminiProjectPath, { live: true, timeoutMs: 5000 });
+      assert.equal(geminiLive.servers[0]?.transport, 'http');
+      assert.equal(geminiLive.servers[0]?.liveReport?.transport, 'streamable-http');
+      assert.ok(geminiLive.totalLiveTokens > 0);
+    } finally {
+      await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
   it('probes live servers with --live and enforces combined token budget', async () => {
     const tmpRoot = mkdtempSync(join(tmpdir(), 'mcp-scope-doctor-live-'));
     const configPath = join(tmpRoot, '.mcp.json');
@@ -1284,6 +1495,51 @@ describe('mcp-scope auto-fix engine (mcp-scope fix & doctor --fix)', () => {
 
       const md = formatFixReport(fixReport, 'markdown');
       assert.ok(md.includes('CFG-001'));
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('upgrades insecure http:// URLs in url, httpUrl, and serverUrl alias fields in place', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'mcp-scope-fix-alias-'));
+    const cfgPath = join(tmpRoot, 'mcp_config.json');
+    const initialConfig = {
+      mcpServers: {
+        windsurf: {
+          serverUrl: 'http://mcp.example.com/sse',
+        },
+        gemini: {
+          httpUrl: 'http://api.example.com/mcp',
+        },
+        local: {
+          serverUrl: 'http://localhost:9000/mcp',
+        },
+      },
+    };
+
+    try {
+      writeFileSync(cfgPath, JSON.stringify(initialConfig, null, 2));
+
+      const report = await fixMcpConfigFile(cfgPath);
+      assert.equal(report.modified, true);
+      assert.equal(report.actions.length, 2);
+      const targets = report.actions.map((a) => `${a.ruleId}:${a.target}`);
+      assert.deepEqual(targets, [
+        'CFG-005:server:windsurf.serverUrl',
+        'CFG-005:server:gemini.httpUrl',
+      ]);
+
+      const updated = JSON.parse(readFileSync(cfgPath, 'utf8')) as {
+        mcpServers: Record<string, Record<string, unknown>>;
+      };
+      assert.equal(updated.mcpServers.windsurf!.serverUrl, 'https://mcp.example.com/sse');
+      assert.equal(updated.mcpServers.windsurf!.url, undefined);
+      assert.equal(updated.mcpServers.gemini!.httpUrl, 'https://api.example.com/mcp');
+      assert.equal(updated.mcpServers.gemini!.url, undefined);
+      assert.equal(updated.mcpServers.local!.serverUrl, 'http://localhost:9000/mcp');
+
+      const postAudit = await auditConfigFile(cfgPath);
+      assert.equal(postAudit.findings.some((f) => f.ruleId === 'CFG-005'), false);
     } finally {
       rmSync(tmpRoot, { recursive: true, force: true });
     }

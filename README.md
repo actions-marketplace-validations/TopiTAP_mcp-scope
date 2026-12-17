@@ -13,7 +13,7 @@
 - **Profile Context Token Bloat** — see exactly how many tokens each MCP server and tool injects into every LLM turn (plus estimated monthly API cost).
 - **Lint MCP Schemas & Annotations** — catch broken JSON Schemas, missing parameter descriptions, deep nesting, and missing safety hints (`readOnlyHint`, `destructiveHint`).
 - **Detect Tool Poisoning & Prompt Injection** — flag hidden/invisible Unicode characters (zero-width, BiDi, Unicode Tag block), instruction overrides, sensitive credential path references, and covert exfiltration directives.
-- **Audit MCP Client Configs** — scan `claude_desktop_config.json`, `.mcp.json`, Cursor, and VS Code configs for hardcoded API keys, unpinned `npx` packages, and shell wrappers.
+- **Audit MCP Client Configs** — scan `claude_desktop_config.json`, `.mcp.json`, Cursor, VS Code, Windsurf, and Gemini CLI configs for hardcoded API keys, unpinned `npx` packages, and shell wrappers.
 - **Gate CI Pipelines** — output terminal tables, JSON, GitHub PR Markdown, or **SARIF 2.1.0** (for GitHub Code Scanning) with `--max-tokens` and `--fail-on` exit codes.
 
 ---
@@ -41,7 +41,7 @@ npx @ha282504/mcp-scope inspect --max-tokens 3000 --fail-on high -- npx -y @mode
 # 4. One-command local environment & multi-client MCP health check
 npx @ha282504/mcp-scope doctor --live
 
-# 5. Audit a specific MCP config (Claude Desktop, .mcp.json, Cursor, VS Code)
+# 5. Audit a specific MCP config (Claude Desktop, .mcp.json, Cursor, VS Code, Windsurf, Gemini CLI)
 npx @ha282504/mcp-scope audit-config ./claude_desktop_config.json --live
 
 # 6. Offline scan of an exported tools/list JSON manifest (fast CI)
@@ -59,7 +59,7 @@ npm install -D @ha282504/mcp-scope
 ## Example Output
 
 ```text
-mcp-scope v0.7.2  |  my-mcp-server@1.2.0
+mcp-scope v0.8.0  |  my-mcp-server@1.2.0
 ------------------------------------------------------------------------
   Health Score : 94/100 (Grade A)    Duration: 112ms
   Capabilities : 6 tools, 2 resources, 1 prompts
@@ -187,7 +187,7 @@ Run `mcp-scope init` to generate a starter `mcp-scope.config.json` for rule seve
 
 ### `mcp-scope doctor`
 
-Run a single command to verify your local Node.js / `npm` / `npx` toolchain, auto-discover all Claude Desktop, Claude Code, Cursor, and VS Code MCP configs, audit them (optionally probing live servers with `--live`), and print a prioritized fix checklist:
+Run a single command to verify your local Node.js / `npm` / `npx` toolchain, auto-discover all Claude Desktop, Claude Code, Cursor, VS Code, Windsurf, and Gemini CLI MCP configs, audit them (optionally probing live servers with `--live`), and print a prioritized fix checklist:
 
 ```bash
 # Static check across all discovered local MCP configs
@@ -210,7 +210,7 @@ Add `mcp-scope` as an MCP server (`io.github.TopiTAP/mcp-scope` in `server.json`
   "mcpServers": {
     "mcp-scope": {
       "command": "npx",
-      "args": ["-y", "@ha282504/mcp-scope@0.7.2", "mcp"]
+      "args": ["-y", "@ha282504/mcp-scope@0.8.0", "mcp"]
     }
   }
 }
@@ -261,7 +261,7 @@ steps:
       node-version: 22
 
   - name: Audit MCP server with mcp-scope
-    uses: TopiTAP/mcp-scope@v0.7.2
+    uses: TopiTAP/mcp-scope@v0.8.0
     with:
       mode: inspect
       command: node ./dist/server.js
@@ -292,7 +292,7 @@ steps:
 - [x] `v0.5.0` — Built-in stdio MCP server mode (`mcp-scope mcp`), CI self-audit dogfooding, and ready-to-use examples
 - [x] `v0.6.0` — `mcp-scope doctor` environment & multi-config health check + `server.json` Official MCP Registry manifest
 - [x] `v0.7.0` — `mcp-scope fix` & `doctor --fix` auto-remediation, `run_mcp_doctor` MCP tool, and automated GitHub Release workflow
-- [ ] `v0.8.0` — Next feature release (direction TBD)
+- [x] `v0.8.0` — MCP Registry auto-publish in the release workflow, Windsurf + Gemini CLI config discovery, and macOS CI
 
 ## License
 

@@ -5,6 +5,13 @@ All notable changes to `mcp-scope` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2026-12-17
+
+### Added
+- **MCP Registry Auto-Publish:** The release workflow now installs a pinned `mcp-publisher` (`v1.8.34`) after verifying its SHA-256 checksum and Sigstore bundle (via `cosign`), validates `server.json`, logs in with GitHub OIDC, waits for npm propagation, and publishes to the official MCP Registry with retries.
+- **Windsurf & Gemini CLI Config Discovery:** `doctor` and `audit-config` now discover Windsurf (`~/.codeium/windsurf/mcp_config.json`) and Gemini CLI (project `.gemini/settings.json` and `~/.gemini/settings.json`) configs, including remote `serverUrl` and `httpUrl` entries for transport detection, `CFG-005` checks, and live probing.
+- **macOS CI:** Added `macos-latest` to the CI test matrix.
+
 ## [0.7.2] - 2026-12-16
 
 ### Changed

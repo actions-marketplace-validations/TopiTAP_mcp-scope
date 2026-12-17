@@ -5,13 +5,12 @@ on:
     tags:
       - 'v*.*.*'
 
-permissions:
-  contents: write
-  id-token: write
-
 jobs:
   release:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
     steps:
       - uses: actions/checkout@v7
 
@@ -48,3 +47,81 @@ jobs:
 
       - name: Publish to npm (trusted publishing)
         run: npm publish --access public
+
+  registry:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          registry-url: 'https://registry.npmjs.org'
+          package-manager-cache: false
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v4.1.4
+
+      - name: Download and verify mcp-publisher
+        env:
+          MCP_PUBLISHER_VERSION: v1.8.34
+          MCP_PUBLISHER_SHA256: 30151c42b54148b753b35822aad96b3c408455adbd253a88a41acf94b00a8692
+        run: |
+          set -euo pipefail
+          # mcp-publisher is pinned to an exact release and verified by SHA-256 and
+          # its Sigstore bundle before execution. Never run an unverified "latest"
+          # binary while a GitHub OIDC token is in scope.
+          TMP_DIR="$(mktemp -d)"
+          TARBALL="${TMP_DIR}/mcp-publisher_linux_amd64.tar.gz"
+          BUNDLE="${TARBALL}.sigstore.json"
+          BASE_URL="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+          curl -fsSL "${BASE_URL}/mcp-publisher_linux_amd64.tar.gz" -o "${TARBALL}"
+          curl -fsSL "${BASE_URL}/mcp-publisher_linux_amd64.tar.gz.sigstore.json" -o "${BUNDLE}"
+          echo "${MCP_PUBLISHER_SHA256}  ${TARBALL}" | sha256sum -c -
+          cosign verify-blob "${TARBALL}" \
+            --bundle "${BUNDLE}" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/${MCP_PUBLISHER_VERSION}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com"
+          tar -xzf "${TARBALL}" -C "${TMP_DIR}"
+          install -m 0755 "${TMP_DIR}/mcp-publisher" ./mcp-publisher
+
+      - name: Validate MCP Registry manifest
+        run: ./mcp-publisher validate
+
+      - name: Login to MCP Registry (GitHub OIDC)
+        run: ./mcp-publisher login github-oidc
+
+      - name: Publish to MCP Registry
+        run: |
+          set -euo pipefail
+          VERSION="$(node -p "require('./package.json').version")"
+          PROPAGATED=0
+          for i in $(seq 1 30); do
+            if PUBLISHED="$(npm view "@ha282504/mcp-scope@${VERSION}" version 2>/dev/null)" && [ "${PUBLISHED}" = "${VERSION}" ]; then
+              echo "npm package @ha282504/mcp-scope@${VERSION} is available"
+              PROPAGATED=1
+              break
+            fi
+            echo "Waiting for npm propagation (${i}/30)..."
+            sleep 10
+          done
+          if [ "${PROPAGATED}" -ne 1 ]; then
+            echo "::warning::Timed out waiting for npm propagation; attempting MCP Registry publish anyway"
+          fi
+          for attempt in $(seq 1 5); do
+            if ./mcp-publisher publish; then
+              echo "Published to MCP Registry"
+              exit 0
+            fi
+            if [ "${attempt}" -lt 5 ]; then
+              echo "MCP Registry publish failed (attempt ${attempt}/5); retrying in 30s..."
+              sleep 30
+            fi
+          done
+          echo "::error::Failed to publish to MCP Registry after 5 attempts"
+          exit 1

@@ -225,24 +225,28 @@ export async function fixMcpConfigFile(
       }
     }
 
-    // CFG-005: Upgrade non-localhost http:// to https://
-    if (
-      upgradeHttp &&
-      typeof entry.url === 'string' &&
-      /^http:\/\//i.test(entry.url) &&
-      !isLocalhostUrl(entry.url)
-    ) {
-      const beforeUrl = entry.url;
-      const afterUrl = entry.url.replace(/^http:\/\//i, 'https://');
-      entry.url = afterUrl;
-      actions.push({
-        ruleId: 'CFG-005',
-        server: serverName,
-        target: `server:${serverName}.url`,
-        description: `Upgraded remote MCP URL from http:// to https://`,
-        before: beforeUrl,
-        after: afterUrl,
-      });
+    // CFG-005: Upgrade non-localhost http:// to https:// across all remote URL alias fields
+    if (upgradeHttp) {
+      for (const field of ['url', 'httpUrl', 'serverUrl'] as const) {
+        const current = entry[field];
+        if (
+          typeof current === 'string' &&
+          /^http:\/\//i.test(current) &&
+          !isLocalhostUrl(current)
+        ) {
+          const beforeUrl = current;
+          const afterUrl = current.replace(/^http:\/\//i, 'https://');
+          entry[field] = afterUrl;
+          actions.push({
+            ruleId: 'CFG-005',
+            server: serverName,
+            target: `server:${serverName}.${field}`,
+            description: `Upgraded remote MCP URL from http:// to https://`,
+            before: beforeUrl,
+            after: afterUrl,
+          });
+        }
+      }
     }
   }
 
