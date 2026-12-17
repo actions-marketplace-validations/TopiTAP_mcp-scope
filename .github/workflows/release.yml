@@ -7,22 +7,28 @@ on:
 
 permissions:
   contents: write
+  id-token: write
 
 jobs:
   release:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 24
           registry-url: 'https://registry.npmjs.org'
-          cache: npm
+          package-manager-cache: false
 
       - name: Install dev dependencies
         run: npm ci
+
+      - name: Check version sync (tag must match)
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: node scripts/check-version-sync.mjs --tag "$RELEASE_TAG"
 
       - name: Typecheck, build & test
         run: |
@@ -33,12 +39,12 @@ jobs:
         run: node dist/cli.js inspect --no-config --max-tokens 1500 --fail-on low -- node dist/cli.js mcp
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           generate_release_notes: true
 
-      - name: Publish to npm (if NPM_TOKEN is configured)
-        if: ${{ secrets.NPM_TOKEN != '' }}
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: Ensure npm >= 11.5.1 for trusted publishing
+        run: npm install -g npm@latest
+
+      - name: Publish to npm (trusted publishing)
         run: npm publish --access public

@@ -59,7 +59,7 @@ npm install -D @ha282504/mcp-scope
 ## Example Output
 
 ```text
-mcp-scope v0.1.0  |  my-mcp-server@1.2.0
+mcp-scope v0.7.2  |  my-mcp-server@1.2.0
 ------------------------------------------------------------------------
   Health Score : 94/100 (Grade A)    Duration: 112ms
   Capabilities : 6 tools, 2 resources, 1 prompts
@@ -210,7 +210,7 @@ Add `mcp-scope` as an MCP server (`io.github.TopiTAP/mcp-scope` in `server.json`
   "mcpServers": {
     "mcp-scope": {
       "command": "npx",
-      "args": ["-y", "@ha282504/mcp-scope@0.7.0", "mcp"]
+      "args": ["-y", "@ha282504/mcp-scope@0.7.2", "mcp"]
     }
   }
 }
@@ -261,7 +261,7 @@ steps:
       node-version: 22
 
   - name: Audit MCP server with mcp-scope
-    uses: TopiTAP/mcp-scope@v0.7.0
+    uses: TopiTAP/mcp-scope@v0.7.2
     with:
       mode: inspect
       command: node ./dist/server.js
@@ -292,6 +292,7 @@ steps:
 - [x] `v0.5.0` — Built-in stdio MCP server mode (`mcp-scope mcp`), CI self-audit dogfooding, and ready-to-use examples
 - [x] `v0.6.0` — `mcp-scope doctor` environment & multi-config health check + `server.json` Official MCP Registry manifest
 - [x] `v0.7.0` — `mcp-scope fix` & `doctor --fix` auto-remediation, `run_mcp_doctor` MCP tool, and automated GitHub Release workflow
+- [ ] `v0.8.0` — Next feature release (direction TBD)
 
 ## License
 

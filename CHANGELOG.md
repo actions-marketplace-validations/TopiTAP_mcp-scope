@@ -5,6 +5,18 @@ All notable changes to `mcp-scope` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.2] - 2026-12-16
+
+### Changed
+- npm publishing now uses [Trusted Publishing (OIDC)](https://docs.npmjs.com/trusted-publishers) instead of the `NPM_TOKEN` secret.
+- Refreshed GitHub Actions to current majors (checkout/setup-node/upload-artifact v7, action-gh-release v3), clearing Node 20 deprecation warnings.
+
+## [0.7.1] - 2026-12-16
+
+### Changed
+- Added `scripts/check-version-sync.mjs` and wired it into CI and the release workflow so the release tag must match `package.json`.
+- Refreshed the README example output and version pins to `0.7.1`.
+
 ## [0.7.0] - 2026-12-12
 
 ### Added
