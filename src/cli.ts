@@ -7,12 +7,16 @@ import {
   auditConfigFile,
   createStarterRulesetJson,
   diffSnapshots,
+  createBaseline,
+  checkDrift,
+  loadBaseline,
   discoverMcpConfigPaths,
   discoverRulesetConfigPath,
   fixMcpConfigFile,
   formatAuditReport,
   formatConfigReport,
   formatDiffReport,
+  formatDriftReport,
   formatDoctorReport,
   formatFixReport,
   formatRulesList,
@@ -29,6 +33,7 @@ import {
   type OutputFormat,
   type Severity,
 } from './index.js';
+import { estimateToolTokens } from './tokens.js';
 
 const VALID_FORMATS = new Set<OutputFormat>(['terminal', 'json', 'markdown', 'sarif', 'html']);
 const VALID_SEVERITIES = new Set<Severity>(['critical', 'high', 'medium', 'low', 'info']);
@@ -42,6 +47,8 @@ USAGE:
   mcp-scope inspect [options] <https://...|http://...>
   mcp-scope scan <manifest.json> [options]
   mcp-scope diff <before.json> <after.json> [options]
+  mcp-scope baseline <manifest.json> [-o baseline.json]
+  mcp-scope diff --baseline <baseline.json> <current-manifest.json> [options]
   mcp-scope audit-config [config-path] [options]
   mcp-scope doctor [config-paths...] [options]
   mcp-scope fix [config-path] [options]
@@ -53,6 +60,7 @@ COMMANDS:
   inspect        Inspect a live MCP server (stdio command or Streamable HTTP / SSE URL)
   scan           Audit an offline MCP tools/list JSON manifest (no live server required)
   diff           Compare two MCP manifests for token delta, breaking schema changes & new findings
+  baseline       Create a versioned tool baseline from a manifest
   audit-config   Audit claude_desktop_config.json, .mcp.json, Cursor, VS Code, Windsurf or Gemini CLI MCP configs
   doctor         One-command local environment & MCP health check across all discovered configs
   fix            Auto-fix MCP config secrets (CFG-001), unpinned npx (CFG-002), and HTTP URLs (CFG-005)
@@ -108,6 +116,7 @@ interface ParsedCliArgs {
   maxTokens?: number;
   maxToolTokens?: number;
   maxTokenIncrease?: number;
+  baseline?: string;
   failOn?: Severity;
   failOnBreaking: boolean;
   failOnNewHigh: boolean;
@@ -231,6 +240,10 @@ function parseCliArgs(argv: string[]): ParsedCliArgs {
       parsed.maxToolTokens = parseNumberFlag('--max-tool-tokens', mainArgs[++i]);
     } else if (arg === '--max-token-increase') {
       parsed.maxTokenIncrease = parseNumberFlag('--max-token-increase', mainArgs[++i]);
+    } else if (arg === '--baseline') {
+      const val = mainArgs[++i];
+      if (!val) throw new Error('Flag --baseline requires a file path.');
+      parsed.baseline = val;
     } else if (arg === '--fail-on-breaking') {
       parsed.failOnBreaking = true;
     } else if (arg === '--fail-on-new-high') {
@@ -405,7 +418,26 @@ async function main(): Promise<void> {
       return;
     }
 
+    if (args.command === 'baseline') {
+      const path = args.positionals[0];
+      if (!path) throw new Error('Baseline currently requires a manifest path: mcp-scope baseline <manifest.json>');
+      const snap = loadManifestSnapshot(path);
+      const baseline = createBaseline({ toolVersion: TOOL_VERSION, source: snap.source, serverInfo: snap.serverInfo, totalTokens: snap.tools.reduce((n, t) => n + estimateToolTokens(t).totalTokens, 0), tools: snap.tools.map(t => ({ name: t.name, description: t.description, inputSchema: t.inputSchema, tokens: estimateToolTokens(t).totalTokens })) });
+      emitOutput(JSON.stringify(baseline, null, 2), args.output);
+      return;
+    }
+
     if (args.command === 'diff') {
+      if (args.baseline) {
+        const baselinePath = args.baseline, currentPath = args.positionals[0];
+        if (!baselinePath || !currentPath) throw new Error('Usage: mcp-scope diff --baseline <baseline.json> <current-manifest.json>');
+        const baseline = await loadBaseline(baselinePath), snap = loadManifestSnapshot(currentPath);
+        const failOn = args.failOn === 'critical' || args.failOn === 'high' ? 'high' : args.failOn === 'medium' ? 'medium' : args.failOn === 'low' || args.failOn === 'info' ? 'low' : 'high';
+        const report = checkDrift(baseline, { toolVersion: TOOL_VERSION, source: snap.source, serverInfo: snap.serverInfo, totalTokens: snap.tools.reduce((n, t) => n + estimateToolTokens(t).totalTokens, 0), tools: snap.tools.map(t => ({ name: t.name, description: t.description, inputSchema: t.inputSchema, tokens: estimateToolTokens(t).totalTokens })) }, { failOn, maxTokenIncrease: args.maxTokenIncrease });
+        emitOutput(formatDriftReport(report, args.format, args.useColor), args.output);
+        if (!report.passed) process.exitCode = 1;
+        return;
+      }
       const [beforePath, afterPath] = args.positionals;
       if (!beforePath || !afterPath) {
         throw new Error('Missing manifest paths. Usage: mcp-scope diff <before.json> <after.json>');

@@ -12,6 +12,8 @@ import {
   SseStreamParser,
   analyzeSnapshot,
   auditConfigFile,
+  checkDrift,
+  createBaseline,
   diffSnapshots,
   discoverMcpConfigPaths,
   estimateMonthlyContextCostUsd,
@@ -29,6 +31,7 @@ import {
   inspectAndAuditStdio,
   lintToolSchemas,
   loadRulesetConfig,
+  loadBaseline,
   profileTokens,
   runDoctor,
   scanManifestFile,
@@ -36,6 +39,108 @@ import {
   type McpInspectionSnapshot,
   type McpTool,
 } from '../src/index.js';
+
+describe('baseline drift', () => {
+  it('covers baseline and drift commands through the CLI', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'mcp-scope-cli-baseline-'));
+    const baselineFile = join(directory, 'baseline.json');
+    const changedFile = join(directory, 'changed.json');
+    const addedFile = join(directory, 'added.json');
+    const run = (args: string[]) => {
+      try {
+        const stdout = execFileSync(process.execPath, [CLI_ENTRY, ...args], { encoding: 'utf8' });
+        return { status: 0, stdout };
+      } catch (error) {
+        const result = error as { status?: number; stdout?: string };
+        return { status: result.status ?? -1, stdout: String(result.stdout ?? '') };
+      }
+    };
+    try {
+      run(['baseline', SAMPLE_MANIFEST, '-o', baselineFile]);
+      const baseline = JSON.parse(readFileSync(baselineFile, 'utf8')) as { tools: unknown[] };
+      assert.ok(Array.isArray(baseline.tools));
+
+      assert.equal(run(['diff', '--baseline', baselineFile, SAMPLE_MANIFEST]).status, 0);
+
+      const manifest = JSON.parse(readFileSync(SAMPLE_MANIFEST, 'utf8')) as { tools: Array<Record<string, unknown>> };
+      const changed = structuredClone(manifest);
+      changed.tools[0]!.description = 'Changed description';
+      writeFileSync(changedFile, JSON.stringify(changed), 'utf8');
+      const changedResult = run(['diff', '--baseline', baselineFile, changedFile]);
+      assert.equal(changedResult.status, 1);
+      assert.ok(changedResult.stdout.includes('DRIFT-001'));
+
+      const added = structuredClone(manifest);
+      added.tools.push({ name: 'new_tool', description: 'Added tool', inputSchema: { type: 'object' } });
+      writeFileSync(addedFile, JSON.stringify(added), 'utf8');
+      assert.equal(run(['diff', '--baseline', baselineFile, addedFile, '--fail-on', 'info']).status, 1);
+      assert.equal(run(['diff', '--baseline', baselineFile, addedFile, '--fail-on', 'critical']).status, 0);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  const snapshot = (tools: Array<{ name: string; description?: string; inputSchema?: unknown; tokens: number }>, totalTokens = 10) => ({
+    toolVersion: '1.0.0', source: 'test', totalTokens, tools,
+  });
+  const tool = (name = 'alpha', description = 'desc', inputSchema: unknown = { type: 'object' }, tokens = 10) => ({ name, description, inputSchema, tokens });
+  const base = createBaseline(snapshot([tool()]));
+
+  it('hashes schemas stably when object keys are reordered', () => {
+    const first = createBaseline(snapshot([tool('alpha', 'desc', { type: 'object', properties: { a: { type: 'string' }, b: { type: 'number' } } })]));
+    const second = createBaseline(snapshot([tool('alpha', 'desc', { properties: { b: { type: 'number' }, a: { type: 'string' } }, type: 'object' })]));
+    assert.equal(first.tools[0]?.schemaHash, second.tools[0]?.schemaHash);
+    const nestedA = createBaseline(snapshot([tool('alpha', 'desc', { items: [[1, undefined, { x: undefined }]] })]));
+    const nestedB = createBaseline(snapshot([tool('alpha', 'desc', { items: [[1, null, {}]] })]));
+    assert.equal(nestedA.tools[0]?.schemaHash, nestedB.tools[0]?.schemaHash);
+  });
+
+  it('reports description, tool-set, schema, and token drift with correct gates', () => {
+    const description = checkDrift(base, snapshot([tool('alpha', 'changed')]));
+    assert.ok(description.findings.some((finding) => finding.ruleId === 'DRIFT-001'));
+    assert.equal(checkDrift(base, snapshot([tool()])).passed, true);
+
+    const tools = checkDrift(base, snapshot([tool('new'), tool('alpha'), tool('extra')]));
+    assert.deepEqual(tools.addedTools, ['new', 'extra']);
+    const removed = checkDrift(base, snapshot([]));
+    assert.deepEqual(removed.removedTools, ['alpha']);
+    assert.ok(tools.findings.some((finding) => finding.ruleId === 'DRIFT-002'));
+    assert.ok(checkDrift(base, snapshot([tool('alpha', 'desc', { type: 'array' })])).findings.some((finding) => finding.ruleId === 'DRIFT-003'));
+    assert.equal(checkDrift(base, snapshot([tool('new')])).passed, true);
+    assert.equal(checkDrift(base, snapshot([tool('new')]), { failOn: 'medium' }).passed, false);
+    assert.ok(checkDrift(base, snapshot([tool()], 20), { maxTokenIncrease: 5 }).findings.some((finding) => finding.ruleId === 'DRIFT-004'));
+  });
+
+  it('rejects an invalid baseline file', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'mcp-scope-baseline-'));
+    const file = join(directory, 'invalid.json');
+    try {
+      writeFileSync(file, '{"invalid":true}', 'utf8');
+      await assert.rejects(loadBaseline(file), /Invalid baseline/);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects malformed tool entries and duplicate names', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'mcp-scope-baseline-'));
+    const file = join(directory, 'invalid.json');
+    const valid = createBaseline(snapshot([tool()]));
+    try {
+      const cases = [
+        { ...valid, tools: [{ ...valid.tools[0], name: '' }] },
+        { ...valid, tools: [{ ...valid.tools[0], schemaHash: 'bad' }] },
+        { ...valid, tools: [valid.tools[0], valid.tools[0]] },
+      ];
+      for (const malformed of cases) {
+        writeFileSync(file, JSON.stringify(malformed), 'utf8');
+        await assert.rejects(loadBaseline(file), /Invalid baseline/);
+      }
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+});
 
 const execFileAsync = promisify(execFile);
 

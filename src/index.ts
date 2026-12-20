@@ -25,6 +25,7 @@ import type {
 } from './types.js';
 
 export * from './types.js';
+export { createBaseline, loadBaseline, checkDrift, type Baseline, type BaselineSnapshot, type DriftOptions, type DriftReport, type DriftFinding } from './baseline.js';
 export {
   estimateTokens,
   estimateJsonTokens,
@@ -64,6 +65,7 @@ export {
   formatAuditReport,
   formatConfigReport,
   formatDiffReport,
+  formatDriftReport,
   formatDoctorReport,
   formatRulesList,
 } from './reporters/index.js';

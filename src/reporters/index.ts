@@ -1,4 +1,5 @@
 import type { SnapshotDiffReport } from '../diff.js';
+import type { DriftReport } from '../baseline.js';
 import type { DoctorReport } from '../doctor.js';
 import type {
   AuditReport,
@@ -102,6 +103,21 @@ export function formatDiffReport(
     default:
       return formatTerminalDiffReport(report, useColor);
   }
+}
+
+export function formatDriftReport(report: DriftReport, format: OutputFormat, useColor = true): string {
+  if (format === 'json') return JSON.stringify(report, null, 2);
+  if (format === 'markdown') {
+    const lines = [`# Baseline Drift: ${report.passed ? 'PASS' : 'FAIL'}`, '', `Token delta: ${report.tokenDelta >= 0 ? '+' : ''}${report.tokenDelta}`];
+    lines.push('', '| Rule | Severity | Tool | Finding |', '| --- | --- | --- | --- |');
+    for (const finding of report.findings) lines.push(`| ${finding.ruleId} | ${finding.severity} | ${finding.toolName ?? '-'} | ${finding.message} |`);
+    return lines.join('\n');
+  }
+  const status = report.passed ? 'PASS' : 'FAIL';
+  const lines = [`${status}: baseline drift check`, `Token delta: ${report.tokenDelta >= 0 ? '+' : ''}${report.tokenDelta}`];
+  for (const finding of report.findings) lines.push(`${finding.ruleId} ${finding.severity} ${finding.toolName ?? '-'}: ${finding.message}`);
+  if (useColor) return report.passed ? `\u001b[32m${lines.join('\n')}\u001b[0m` : `\u001b[31m${lines.join('\n')}\u001b[0m`;
+  return lines.join('\n');
 }
 
 export function formatDoctorReport(

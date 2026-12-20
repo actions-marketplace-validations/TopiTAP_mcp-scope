@@ -6,15 +6,48 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Node.js >= 20](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](https://nodejs.org/)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-success.svg)](package.json)
+[![TopiTAP/mcp-scope MCP server](https://glama.ai/mcp/servers/TopiTAP/mcp-scope/badges/score.svg)](https://glama.ai/mcp/servers/TopiTAP/mcp-scope)
 
 **X-ray vision for Model Context Protocol (MCP) servers.**
 
-`mcp-scope` is a fast, **zero-dependency** CLI and TypeScript library that inspects MCP servers and client configurations to:
+Audit any MCP server in one command: how many context tokens it burns every turn, whether its tool schemas are sound, and whether its tool descriptions hide prompt-injection payloads — before you install it or ship it.
+
+`mcp-scope` is a fast, **zero-dependency** CLI, TypeScript library, and MCP server (5 tools) that inspects MCP servers and client configurations to:
 - **Profile Context Token Bloat** — see exactly how many tokens each MCP server and tool injects into every LLM turn (plus estimated monthly API cost).
 - **Lint MCP Schemas & Annotations** — catch broken JSON Schemas, missing parameter descriptions, deep nesting, and missing safety hints (`readOnlyHint`, `destructiveHint`).
 - **Detect Tool Poisoning & Prompt Injection** — flag hidden/invisible Unicode characters (zero-width, BiDi, Unicode Tag block), instruction overrides, sensitive credential path references, and covert exfiltration directives.
 - **Audit MCP Client Configs** — scan `claude_desktop_config.json`, `.mcp.json`, Cursor, VS Code, Windsurf, and Gemini CLI configs for hardcoded API keys, unpinned `npx` packages, and shell wrappers.
+- **Detect Baseline Drift (Rug-Pulls)** — snapshot a server's tools into a versioned baseline, then flag added/removed tools, changed descriptions or schemas, and token growth on later versions (`baseline` + `diff --baseline`, new in v0.9.0).
 - **Gate CI Pipelines** — output terminal tables, JSON, GitHub PR Markdown, or **SARIF 2.1.0** (for GitHub Code Scanning) with `--max-tokens` and `--fail-on` exit codes.
+
+## 30-second quickstart
+
+No install needed (Node >= 20):
+
+```bash
+# Health-check your local MCP setup (Claude, Cursor, VS Code, Windsurf, Gemini CLI configs)
+npx -y @ha282504/mcp-scope doctor
+
+# Audit any live stdio MCP server — token cost, schema lint, tool-poisoning scan
+npx -y @ha282504/mcp-scope inspect -- node ./dist/server.js
+```
+
+That's it: you get a health score (0–100, Grade A–F), a per-tool token breakdown, and findings you can gate CI on with `--max-tokens` and `--fail-on`.
+
+> Rated **A on [Glama](https://glama.ai/mcp/servers/TopiTAP/mcp-scope)** · 925 npm downloads in the last week and 2,079 in the last month (as of 2026-12-20) · MIT licensed · zero runtime dependencies.
+
+---
+
+## Baselines and drift
+
+Create a versioned baseline from a manifest, then compare future manifests to detect tool additions/removals, description or schema changes, and token growth:
+
+```sh
+mcp-scope baseline tools.json -o baseline.json
+mcp-scope diff --baseline baseline.json current-tools.json --fail-on medium
+```
+
+The baseline drift command supports terminal, JSON, and Markdown output via `-f`/`--format`, and `--max-token-increase` for token-growth limits. Legacy manifest comparison remains available with `mcp-scope diff before.json after.json`.
 
 ---
 
@@ -23,6 +56,33 @@
 When you connect 4–6 MCP servers to Claude Code, Claude Desktop, or Cursor, their tool definitions are silently injected into **every prompt turn**. Bloated descriptions can burn **10,000+ tokens per turn**, poorly typed schemas cause tool-call retries, and untrusted third-party servers can hide prompt-injection payloads inside tool descriptions.
 
 `mcp-scope` gives MCP server authors and AI engineering teams a single, zero-dependency command to catch all three before shipping or installing a server.
+
+---
+
+## How it compares
+
+`mcp-scope` complements existing workflows rather than replacing them. No single tool covers token budgets, MCP-specific schema checks, and tool-poisoning detection in one offline-friendly pass.
+
+| Approach | Strengths | Gaps `mcp-scope` fills |
+| --- | --- | --- |
+| Manual review | Deep context on your own server | Misses hidden Unicode, prompt-injection patterns, and per-turn token math; slow and inconsistent |
+| Generic linters | Broad code/Schema style checks | Unaware of MCP annotations, `tools/list` payloads, client configs, or context token budgets |
+| `mcp-scope` | Zero-dependency audit of live servers, manifests, and configs with token profiling, security rules, and CI-ready SARIF/HTML/Markdown reports | Static heuristics, not a runtime sandbox — still review findings in context |
+
+---
+
+## Which command when?
+
+| I want to… | Command |
+| --- | --- |
+| Profile a live local (stdio) or remote server | `mcp-scope inspect` |
+| Audit an exported `tools/list` manifest offline | `mcp-scope scan` |
+| Check one MCP client config file | `mcp-scope audit-config` |
+| Run an environment + all local configs health check | `mcp-scope doctor` |
+| Compare two manifests for token/schema/finding changes | `mcp-scope diff` |
+| Snapshot tools now, detect rug-pull drift later | `mcp-scope baseline` + `mcp-scope diff --baseline` |
+| Auto-fix config secrets, unpinned `npx`, or `http://` | `mcp-scope fix` |
+| See every built-in rule ID | `mcp-scope rules` |
 
 ---
 
@@ -58,21 +118,33 @@ npm install -D @ha282504/mcp-scope
 
 ## Example Output
 
+Real output — `mcp-scope` auditing itself (`mcp-scope inspect --max-tokens 1500 --fail-on low -- node dist/cli.js mcp`), trimmed:
+
 ```text
-mcp-scope v0.8.0  |  my-mcp-server@1.2.0
+mcp-scope v0.9.0  |  mcp-scope@0.9.0
 ------------------------------------------------------------------------
-  Health Score : 94/100 (Grade A)    Duration: 112ms
-  Capabilities : 6 tools, 2 resources, 1 prompts
-  Token Cost   : ~1,180 tokens/turn (avg 185/tool, est. ~$10.62/mo @ 100 turns/day)
-  Token Budget : OK (limit: 3,000)
-  Findings     : 0 critical, 0 high, 1 medium, 0 low
+  Health Score : 100/100 (Grade A)    Transport: stdio    Duration: 103ms
+  Capabilities : 5 tools, 0 resources, 0 prompts
+  Token Cost   : ~1,125 tokens/turn (avg 225/tool, est. ~$10.13/mo @ 100 turns/day)
+  Token Budget : OK (limit: 1,500)
+  Findings     : 0 critical, 0 high, 0 medium, 0 low
 
 Top Context Token Consumers
 ------------------------------------------------------------------------
-  search_documents   312 tok  [####----------] 26.4%  (desc:78 schema:216)
-  create_issue       245 tok  [###-----------] 20.8%  (desc:52 schema:175)
-  list_projects      140 tok  [##------------] 11.9%  (desc:34 schema:88)
+  inspect_mcp_server      367 tok  [#####---------] 32.6%  (desc:143 schema:205)
+  audit_mcp_config        236 tok  [###-----------] 21.0%  (desc:117 schema:101)
+  scan_mcp_manifest       228 tok  [###-----------] 20.3%  (desc:101 schema:109)
+  run_mcp_doctor          171 tok  [##------------] 15.2%  (desc:104 schema:49)
+  list_mcp_scope_rules    123 tok  [##------------] 10.9%  (desc:92 schema:13)
+
+Audit Findings
+------------------------------------------------------------------------
+  No issues found. Clean bill of health!
+------------------------------------------------------------------------
+  STATUS: PASSED
 ```
+
+Yes — it dogfoods itself in CI: the self-audit must stay Grade A, 0 findings, and under 1,500 tokens, or the build fails.
 
 ---
 
@@ -84,6 +156,8 @@ Top Context Token Consumers
 | `mcp-scope inspect [opts] <https://...>` | Connect to a remote Streamable HTTP or legacy SSE MCP server, profile tokens & audit |
 | `mcp-scope scan <manifest.json> [opts]` | Offline audit of a JSON manifest (`{ tools, resources, prompts }` or tool array) |
 | `mcp-scope diff <before.json> <after.json> [opts]` | Compare two manifests for token delta, breaking schema changes & new findings |
+| `mcp-scope baseline <manifest.json> [-o baseline.json]` | Create a versioned tool baseline for drift (rug-pull) detection |
+| `mcp-scope diff --baseline <baseline.json> <current.json> [opts]` | Compare a manifest against a baseline: added/removed tools, description/schema changes, token growth |
 | `mcp-scope audit-config [path] [opts]` | Audit MCP client config files (auto-discovers local configs if path omitted) |
 | `mcp-scope doctor [paths...] [opts]` | One-command environment & multi-config MCP health check + prioritized fix checklist |
 | `mcp-scope fix [path] [opts]` | Auto-remediate config secrets (`CFG-001`), unpinned `npx` (`CFG-002`), and `http://` (`CFG-005`) |
@@ -183,6 +257,14 @@ Run `mcp-scope init` to generate a starter `mcp-scope.config.json` for rule seve
 | `CFG-004` | MEDIUM | Malformed server entry (missing both `command` and `url`) |
 | `CFG-005` | MEDIUM | Unencrypted `http://` remote MCP server (non-localhost) |
 
+### Baseline Drift (`DRIFT`, via `diff --baseline`)
+| Rule | Severity | Description |
+| --- | --- | --- |
+| `DRIFT-001` | HIGH | Tool description changed since baseline |
+| `DRIFT-002` | MEDIUM | Tool added or removed since baseline |
+| `DRIFT-003` | HIGH | Tool input schema changed since baseline |
+| `DRIFT-004` | HIGH | Token increase exceeds `--max-token-increase` |
+
 ---
 
 ### `mcp-scope doctor`
@@ -210,11 +292,21 @@ Add `mcp-scope` as an MCP server (`io.github.TopiTAP/mcp-scope` in `server.json`
   "mcpServers": {
     "mcp-scope": {
       "command": "npx",
-      "args": ["-y", "@ha282504/mcp-scope@0.8.0", "mcp"]
+      "args": ["-y", "@ha282504/mcp-scope@0.9.0", "mcp"]
     }
   }
 }
 ```
+
+It exposes 5 tools to your assistant:
+
+| MCP tool | What it does |
+| --- | --- |
+| `inspect_mcp_server` | Audit a live stdio or Streamable HTTP/SSE server: token cost, schema quality, tool-poisoning risks |
+| `scan_mcp_manifest` | Audit an offline `tools/list` JSON manifest (no server spawned) |
+| `audit_mcp_config` | Audit one MCP client config for hardcoded secrets, unpinned `npx`, shell wrappers, `http://` endpoints |
+| `run_mcp_doctor` | Environment + all discovered local configs health check with a prioritized fix checklist |
+| `list_mcp_scope_rules` | List every built-in security, schema, token, and config rule |
 
 ## Programmatic API
 
@@ -261,7 +353,7 @@ steps:
       node-version: 22
 
   - name: Audit MCP server with mcp-scope
-    uses: TopiTAP/mcp-scope@v0.8.0
+    uses: TopiTAP/mcp-scope@v0.9.0
     with:
       mode: inspect
       command: node ./dist/server.js
@@ -293,6 +385,11 @@ steps:
 - [x] `v0.6.0` — `mcp-scope doctor` environment & multi-config health check + `server.json` Official MCP Registry manifest
 - [x] `v0.7.0` — `mcp-scope fix` & `doctor --fix` auto-remediation, `run_mcp_doctor` MCP tool, and automated GitHub Release workflow
 - [x] `v0.8.0` — MCP Registry auto-publish in the release workflow, Windsurf + Gemini CLI config discovery, and macOS CI
+- [x] `v0.9.0` — Baseline/drift (rug-pull) detection: `baseline` snapshots + `diff --baseline` DRIFT rules, richer MCP tool descriptions
+
+## Try it on Glama
+
+mcp-scope is listed on [Glama](https://glama.ai/mcp/servers/TopiTAP/mcp-scope) — browse its tools, check its quality score, and test the server online using [MCP Inspector](https://glama.ai/mcp/inspector) before installing it.
 
 ## License
 
