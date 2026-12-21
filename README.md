@@ -7,6 +7,7 @@
 [![Node.js >= 20](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](https://nodejs.org/)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-success.svg)](package.json)
 [![TopiTAP/mcp-scope MCP server](https://glama.ai/mcp/servers/TopiTAP/mcp-scope/badges/score.svg)](https://glama.ai/mcp/servers/TopiTAP/mcp-scope)
+[![Listed on mcpservers.org](https://mcpservers.org/badge.svg)](https://mcpservers.org/servers/topitap/mcp-scope)
 
 **X-ray vision for Model Context Protocol (MCP) servers.**
 
