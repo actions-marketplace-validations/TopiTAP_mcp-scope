@@ -36,6 +36,28 @@ import {
 import { estimateToolTokens } from './tokens.js';
 
 const VALID_FORMATS = new Set<OutputFormat>(['terminal', 'json', 'markdown', 'sarif', 'html']);
+const TEXT_FORMATS: OutputFormat[] = ['terminal', 'json', 'markdown'];
+const HTML_FORMATS: OutputFormat[] = [...TEXT_FORMATS, 'html'];
+
+function supportedFormats(command: string): OutputFormat[] {
+  switch (command) {
+    case 'rules':
+    case 'doctor':
+    case 'diff':
+      return HTML_FORMATS;
+    case 'fix':
+    case 'diff --baseline':
+      return TEXT_FORMATS;
+    case 'baseline':
+      return ['json'];
+    case 'init':
+    case 'mcp':
+      return [];
+    default:
+      return [...VALID_FORMATS];
+  }
+}
+
 const VALID_SEVERITIES = new Set<Severity>(['critical', 'high', 'medium', 'low', 'info']);
 const VALID_TRANSPORTS = new Set<HttpTransportMode>(['auto', 'streamable-http', 'sse']);
 
@@ -69,7 +91,11 @@ COMMANDS:
   rules          List all built-in security, schema, token, and config rules
 
 OPTIONS:
-  -f, --format <fmt>        Output format: terminal | json | markdown | sarif | html (default: terminal)
+  -f, --format <fmt>        Report format (default: terminal)
+                            inspect, scan, audit-config: ${[...VALID_FORMATS].join(' | ')}
+                            rules, doctor, diff: ${HTML_FORMATS.join(' | ')}
+                            fix, diff --baseline: ${TEXT_FORMATS.join(' | ')}
+                            baseline: json only (default); init and mcp do not use --format
   -o, --output <file>       Write report to a file instead of stdout
   --rules-config <file>     Path to custom ruleset file (auto-discovers mcp-scope.config.json)
   --no-config               Disable auto-discovery of mcp-scope.config.json
@@ -159,6 +185,7 @@ function parseCliArgs(argv: string[]): ParsedCliArgs {
   const mainArgs = dashDashIdx === -1 ? argv : argv.slice(0, dashDashIdx);
   const passthrough = dashDashIdx === -1 ? [] : argv.slice(dashDashIdx + 1);
 
+  let formatRequested = false;
   const parsed: ParsedCliArgs = {
     positionals: [],
     passthrough,
@@ -210,6 +237,7 @@ function parseCliArgs(argv: string[]): ParsedCliArgs {
           `Invalid --format "${val ?? ''}". Expected: terminal, json, markdown, sarif, or html.`,
         );
       }
+      formatRequested = true;
       parsed.format = val;
     } else if (arg === '-o' || arg === '--output') {
       const val = mainArgs[++i];
@@ -265,6 +293,16 @@ function parseCliArgs(argv: string[]): ParsedCliArgs {
     }
   }
 
+  // Options can precede the command, and --baseline changes the diff reporter.
+  if (formatRequested && parsed.command && !parsed.help && !parsed.version) {
+    const command = parsed.command === 'diff' && parsed.baseline ? 'diff --baseline' : parsed.command;
+    const formats = supportedFormats(command);
+    if (!formats.includes(parsed.format)) {
+      throw new Error(
+        `Unsupported --format "${parsed.format}" for ${command}. Supported formats: ${formats.join(', ') || 'none'}.`,
+      );
+    }
+  }
   return parsed;
 }
 

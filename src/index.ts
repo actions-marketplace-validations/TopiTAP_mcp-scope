@@ -1,5 +1,4 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { loadManifestSnapshot } from './diff.js';
 import { CORE_RULES, TOOL_VERSION, analyzeSnapshot } from './analyzer/index.js';
 import {
   inspectHttpServer,
@@ -16,11 +15,6 @@ import { formatAuditReport, formatConfigReport, formatRulesList } from './report
 import type {
   AuditOptions,
   AuditReport,
-  McpInspectionSnapshot,
-  McpPrompt,
-  McpResource,
-  McpServerInfo,
-  McpTool,
   RuleDefinition,
 } from './types.js';
 
@@ -135,50 +129,7 @@ export function scanManifestFile(
   manifestPath: string,
   auditOptions: AuditOptions = {},
 ): AuditReport {
-  const start = Date.now();
-  const absolutePath = resolve(manifestPath);
-  const raw = readFileSync(absolutePath, 'utf8');
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch (err) {
-    throw new Error(
-      `Invalid JSON in manifest file "${absolutePath}": ${err instanceof Error ? err.message : String(err)}`,
-    );
-  }
-
-  let tools: McpTool[] = [];
-  let resources: McpResource[] = [];
-  let prompts: McpPrompt[] = [];
-  let serverInfo: McpServerInfo | undefined;
-
-  if (Array.isArray(parsed)) {
-    tools = parsed as McpTool[];
-  } else if (parsed && typeof parsed === 'object') {
-    const obj = parsed as Record<string, unknown>;
-    if (Array.isArray(obj.tools)) tools = obj.tools as McpTool[];
-    if (Array.isArray(obj.resources)) resources = obj.resources as McpResource[];
-    if (Array.isArray(obj.prompts)) prompts = obj.prompts as McpPrompt[];
-    if (obj.serverInfo && typeof obj.serverInfo === 'object') {
-      const si = obj.serverInfo as Record<string, unknown>;
-      serverInfo = {
-        name: String(si.name ?? 'manifest'),
-        version: si.version ? String(si.version) : undefined,
-      };
-    }
-  } else {
-    throw new Error(`Manifest "${absolutePath}" must be a JSON object or array of MCP tools.`);
-  }
-
-  const snapshot: McpInspectionSnapshot = {
-    source: absolutePath,
-    transport: 'manifest',
-    serverInfo,
-    tools,
-    resources,
-    prompts,
-    durationMs: Date.now() - start,
-  };
+  const snapshot = loadManifestSnapshot(manifestPath);
 
   return analyzeSnapshot(snapshot, auditOptions);
 }

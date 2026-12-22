@@ -71,6 +71,13 @@ export const SCHEMA_RULES: RuleDefinition[] = [
     title: 'Duplicate tool name',
     description: 'Two or more tools share the exact same name on the same MCP server.',
   },
+  {
+    id: 'SCHEMA-011',
+    category: 'schema',
+    severity: 'medium',
+    title: 'Inconsistent parameter enum or default',
+    description: 'An enum should contain distinct choices and include the default when one is provided.',
+  },
 ];
 
 const VALID_TOOL_NAME = /^[a-zA-Z0-9_.-]{1,64}$/;
@@ -111,6 +118,14 @@ function hasTypeConstraint(prop: JsonSchemaProperty): boolean {
       prop.oneOf !== undefined ||
       prop.allOf !== undefined,
   );
+}
+
+// JSON object member order is insignificant, but array order matters.
+function enumKey(value: unknown): string {
+  return JSON.stringify(value, (_, item) => {
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) return item;
+    return Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]]));
+  });
 }
 
 export function lintToolSchemas(tools: McpTool[]): Finding[] {
@@ -204,6 +219,30 @@ export function lintToolSchemas(tools: McpTool[]): Finding[] {
         }
         if (!hasTypeConstraint(paramDef)) {
           missingTypes.push(paramName);
+        }
+
+        // SCHEMA-011: Check each top-level enum independently.
+        if (Array.isArray(paramDef.enum)) {
+          const choices = new Set(paramDef.enum.map(enumKey));
+          const report = (message: string, suggestion: string) => {
+            findings.push({
+              ruleId: 'SCHEMA-011',
+              category: 'schema',
+              severity: 'medium',
+              target: `${target}.${paramName}`,
+              message,
+              suggestion,
+            });
+          };
+
+          if (choices.size === 0) {
+            report('Parameter enum is empty.', 'Provide at least one choice or remove the enum.');
+          } else if (choices.size < paramDef.enum.length) {
+            report('Parameter enum contains duplicate values.', 'List each allowed value only once.');
+          }
+          if (paramDef.default !== undefined && !choices.has(enumKey(paramDef.default))) {
+            report('Parameter default is outside its enum.', 'Use an allowed value or remove the default.');
+          }
         }
       }
 

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `SCHEMA-011` flags empty enums, duplicate choices, and defaults outside the enum on top-level tool parameters.
+
+### Fixed
+- Reject malformed manifest collections and entries instead of scanning them as an empty server.
+- Reject unsupported CLI output formats with exit code 2 before reading input or probing servers. The help text lists the formats available to each command.
+
 ## [0.9.0] - 2026-12-20
 
 ### Added

@@ -9,6 +9,8 @@
 [![TopiTAP/mcp-scope MCP server](https://glama.ai/mcp/servers/TopiTAP/mcp-scope/badges/score.svg)](https://glama.ai/mcp/servers/TopiTAP/mcp-scope)
 [![Listed on mcpservers.org](https://mcpservers.org/badge.svg)](https://mcpservers.org/servers/topitap/mcp-scope)
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-topitap-mcp-scope-bce4c58b/badge.svg)](https://www.tensorblock.co/mcp/servers/github-topitap-mcp-scope-bce4c58b)
+
 **X-ray vision for Model Context Protocol (MCP) servers.**
 
 Audit any MCP server in one command: how many context tokens it burns every turn, whether its tool schemas are sound, and whether its tool descriptions hide prompt-injection payloads — before you install it or ship it.
@@ -86,6 +88,10 @@ When you connect 4–6 MCP servers to Claude Code, Claude Desktop, or Cursor, th
 | See every built-in rule ID | `mcp-scope rules` |
 
 ---
+
+## Worked Example
+
+See [docs/worked-example.md](docs/worked-example.md) for a reproducible walkthrough auditing the public `@modelcontextprotocol/server-filesystem` server with real output, how to interpret each section, and how to remediate the top finding (`TOK-002`).
 
 ## Quick Start
 
@@ -240,6 +246,7 @@ Run `mcp-scope init` to generate a starter `mcp-scope.config.json` for rule seve
 | `SCHEMA-008` | LOW | Missing MCP safety annotations (`readOnlyHint` / `destructiveHint`) |
 | `SCHEMA-009` | HIGH | Contradictory annotations (`readOnlyHint: true` and `destructiveHint: true`) |
 | `SCHEMA-010` | HIGH | Duplicate tool name registered on the same server |
+| `SCHEMA-011` | MEDIUM | Empty or duplicate top-level parameter `enum` values, or a default outside the enum |
 
 ### Context Token Budgets (`TOK`)
 | Rule | Severity | Description |

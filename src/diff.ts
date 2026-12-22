@@ -63,13 +63,25 @@ export function loadManifestSnapshot(manifestPath: string): McpInspectionSnapsho
   let prompts: McpPrompt[] = [];
   let serverInfo: McpServerInfo | undefined;
 
+  const collection = (value: unknown, field: string): unknown[] => {
+    if (!Array.isArray(value)) {
+      throw new Error(`Invalid manifest "${absolutePath}": ${field} must be an array.`);
+    }
+    for (const [index, entry] of value.entries()) {
+      if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
+        throw new Error(`Invalid manifest "${absolutePath}": ${field}[${index}] must be an object.`);
+      }
+    }
+    return value;
+  };
+
   if (Array.isArray(parsed)) {
-    tools = parsed as McpTool[];
+    tools = collection(parsed, 'tools') as McpTool[];
   } else if (parsed && typeof parsed === 'object') {
     const obj = parsed as Record<string, unknown>;
-    if (Array.isArray(obj.tools)) tools = obj.tools as McpTool[];
-    if (Array.isArray(obj.resources)) resources = obj.resources as McpResource[];
-    if (Array.isArray(obj.prompts)) prompts = obj.prompts as McpPrompt[];
+    if ('tools' in obj) tools = collection(obj.tools, 'tools') as McpTool[];
+    if ('resources' in obj) resources = collection(obj.resources, 'resources') as McpResource[];
+    if ('prompts' in obj) prompts = collection(obj.prompts, 'prompts') as McpPrompt[];
     if (obj.serverInfo && typeof obj.serverInfo === 'object') {
       const si = obj.serverInfo as Record<string, unknown>;
       serverInfo = {
