@@ -1,6 +1,6 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, type Dirent } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import {
   TOOL_VERSION,
   analyzeSnapshot,
@@ -28,14 +28,14 @@ export const CONFIG_RULES: RuleDefinition[] = [
     category: 'config',
     severity: 'critical',
     title: 'Hardcoded secret or API key in MCP config',
-    description: 'MCP config env blocks should use environment variable references instead of plaintext secrets.',
+    description: 'MCP config arguments, env blocks, and headers should use environment variable references instead of plaintext secrets.',
   },
   {
     id: 'CFG-002',
     category: 'config',
     severity: 'medium',
-    title: 'Unpinned npx package in MCP server config',
-    description: 'Running npx without an explicit version pin risks unexpected supply-chain or schema changes.',
+    title: 'Unpinned runner package in MCP server config',
+    description: 'Running npx, uvx or bunx without an explicit version pin risks unexpected supply-chain or schema changes.',
   },
   {
     id: 'CFG-003',
@@ -90,12 +90,29 @@ export function isHardcodedSecret(envKey: string, envValue: string): boolean {
   return false;
 }
 
+function isSecretArgument(args: string[], index: number): boolean {
+  const arg = args[index] ?? '';
+  if (isHardcodedSecret('', arg)) return true;
+
+  const split = arg.indexOf('=');
+  const inline = arg.startsWith('-') && split > 0;
+  const flag = inline ? arg.slice(0, split) : args[index - 1] ?? '';
+  const value = inline ? arg.slice(split + 1) : arg;
+  // A missing value must not turn the next option or a path into a secret.
+  if (!/^-{1,2}[\w-]+$/.test(flag) || value.startsWith('-')) return false;
+  if (/(?:file|path|dir|url)$/i.test(flag) || /^(?:[./~\\]|[a-z]:[\\/])/i.test(value)) return false;
+  return isHardcodedSecret(flag, value);
+}
+
 export function isUnpinnedNpxPackage(command: string, args: string[]): string | null {
   const base = command.replace(/^.*[/\\]/, '').toLowerCase();
   if (base !== 'npx' && base !== 'npx.cmd') return null;
 
-  const pkgArg = args.find((arg) => !arg.startsWith('-'));
-  if (!pkgArg) return null;
+  const pkgIndex = args.findIndex((arg) => !arg.startsWith('-'));
+  const pkgArg = args[pkgIndex];
+  // A flag value can be the first positional argument. Never print it as a
+  // package name or pass it to the version resolver.
+  if (!pkgArg || isSecretArgument(args, pkgIndex)) return null;
 
   // Scoped package: @scope/pkg@1.2.3 vs @scope/pkg or @scope/pkg@latest
   if (pkgArg.startsWith('@')) {
@@ -113,6 +130,47 @@ export function isUnpinnedNpxPackage(command: string, args: string[]): string | 
     return pkgArg;
   }
   return null;
+}
+
+function runnerSpec(runner: 'uvx' | 'bunx', args: string[]): string | undefined {
+  const selectors = runner === 'uvx' ? ['--from'] : ['--package', '-p'];
+  const takesValue = runner === 'uvx'
+    ? ['--python', '-p', '--with', '--with-requirements', '--index', '--index-url',
+       '--extra-index-url', '--default-index', '--directory', '--cache-dir', '--config-file']
+    : ['--cwd', '--config', '--registry'];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === '--') return args[i + 1];
+    if (!arg.startsWith('-')) return arg; // Later flags belong to the server.
+    if (selectors.includes(arg)) return args[i + 1];
+    if (selectors.some((flag) => arg.startsWith(flag + '='))) return arg.slice(arg.indexOf('=') + 1);
+    if (takesValue.includes(arg)) i++;
+  }
+  return undefined;
+}
+
+export function unpinnedRunnerPackage(command: string, args: string[]) {
+  const runner = command.replace(/^.*[/\\]/, '').toLowerCase().replace(/\.(cmd|exe)$/, '');
+  if (runner !== 'uvx' && runner !== 'bunx') return null;
+  const spec = runnerSpec(runner, args)?.trim();
+  if (!spec) return null;
+
+  // Only report registry package names. Paths and direct URLs can contain credentials.
+  if (runner === 'uvx') {
+    const match = /^([\w.-]+(?:\[[\w.,-]+\])?)\s*(?:(@|[=<>!~]+)\s*([\w.*+!,<>=~-]+))?$/.exec(spec);
+    if (!match || spec.startsWith('.')) return null;
+    const [, name = '', op, version] = match;
+    if ((op === '@' || op === '==') && version && /^v?(?:\d+!)?\d+(?:\.\d+)*(?:[.-]?(?:a|b|rc|post|dev|alpha|beta|pre|preview)\d*){0,3}(?:\+[\w.-]+)?$/i.test(version)) {
+      return null;
+    }
+    return { runner, name, example: '--from ' + name + '==1.0.0' };
+  }
+
+  const match = /^((?:@[\w.-]+\/)?[\w.-]+)(?:@([^/:]+))?$/.exec(spec);
+  if (!match || spec.startsWith('.')) return null;
+  const [, name = '', version] = match;
+  if (version && /^v?\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?$/.test(version)) return null;
+  return { runner, name, example: name + '@1.0.0' };
 }
 
 export function isLocalhostUrl(rawUrl: string): boolean {
@@ -159,7 +217,27 @@ export function discoverMcpConfigPaths(cwd = process.cwd(), homeDir = homedir())
     candidates.push(join(homeDir, '.config', 'Claude', 'claude_desktop_config.json'));
   }
 
-  return candidates.filter((p) => existsSync(p));
+  return [...candidates.filter((p) => existsSync(p)), ...discoverContinueJsonConfigs(cwd)];
+}
+
+/**
+ * Continue picks up the JSON MCP configs (Claude Desktop, Cursor and Cline format) that are
+ * copied into the workspace's `.continue/mcpServers/` folder. Its YAML block files there are
+ * not JSON, so they are left out.
+ */
+function discoverContinueJsonConfigs(cwd: string): string[] {
+  const dir = join(cwd, '.continue', 'mcpServers');
+  let entries: Dirent[];
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  return entries
+    .filter((entry) => entry.isFile() && entry.name.toLowerCase().endsWith('.json'))
+    .map((entry) => entry.name)
+    .sort()
+    .map((name) => join(dir, name));
 }
 
 export function identifyMcpConfigClient(
@@ -181,6 +259,9 @@ export function identifyMcpConfigClient(
   }
   if (abs === resolve(homeDir, '.gemini', 'settings.json')) {
     return 'Gemini CLI (~/.gemini/settings.json)';
+  }
+  if (dirname(abs) === resolve(cwd, '.continue', 'mcpServers')) {
+    return `Continue (.continue/mcpServers/${basename(abs)})`;
   }
   if (abs.toLowerCase().endsWith('claude_desktop_config.json')) return 'Claude Desktop';
   return 'MCP Config';
@@ -275,6 +356,18 @@ export async function auditConfigFile(
     if (hasCommand && entry.command) {
       const args = Array.isArray(entry.args) ? entry.args.map(String) : [];
 
+      for (const index of args.keys()) {
+        if (!isSecretArgument(args, index)) continue;
+        findings.push({
+          ruleId: 'CFG-001',
+          category: 'config',
+          severity: 'critical',
+          target: `server:${serverName}.args[${index}]`,
+          message: `Hardcoded secret detected in argument ${index} for server "${serverName}".`,
+          suggestion: 'Remove the secret from command arguments and use a secret manager or environment variable instead.',
+        });
+      }
+
       // CFG-002: Unpinned npx package
       const unpinned = isUnpinnedNpxPackage(entry.command, args);
       if (unpinned) {
@@ -285,6 +378,17 @@ export async function auditConfigFile(
           target: `server:${serverName}`,
           message: `Unpinned npx package "${unpinned}" in server "${serverName}".`,
           suggestion: `Pin an explicit semver version (e.g., "${unpinned.replace(/@(latest|next|canary)$/i, '')}@1.0.0") to prevent unexpected tool changes.`,
+        });
+      }
+      const runnerPin = unpinnedRunnerPackage(entry.command, args);
+      if (runnerPin) {
+        findings.push({
+          ruleId: 'CFG-002',
+          category: 'config',
+          severity: 'medium',
+          target: `server:${serverName}`,
+          message: `Unpinned ${runnerPin.runner} package "${runnerPin.name}" in server "${serverName}".`,
+          suggestion: `Pin an exact version with ${runnerPin.runner} (e.g., "${runnerPin.example}").`,
         });
       }
 

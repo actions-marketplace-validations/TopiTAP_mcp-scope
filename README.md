@@ -19,7 +19,7 @@ Audit any MCP server in one command: how many context tokens it burns every turn
 - **Profile Context Token Bloat** — see exactly how many tokens each MCP server and tool injects into every LLM turn (plus estimated monthly API cost).
 - **Lint MCP Schemas & Annotations** — catch broken JSON Schemas, missing parameter descriptions, deep nesting, and missing safety hints (`readOnlyHint`, `destructiveHint`).
 - **Detect Tool Poisoning & Prompt Injection** — flag hidden/invisible Unicode characters (zero-width, BiDi, Unicode Tag block), instruction overrides, sensitive credential path references, and covert exfiltration directives.
-- **Audit MCP Client Configs** — scan `claude_desktop_config.json`, `.mcp.json`, Cursor, VS Code, Windsurf, and Gemini CLI configs for hardcoded API keys, unpinned `npx` packages, and shell wrappers.
+- **Audit MCP Client Configs** — scan `claude_desktop_config.json`, `.mcp.json`, Cursor, VS Code, Windsurf, Gemini CLI, and Continue configs for hardcoded API keys, unpinned `npx`, `uvx` or `bunx` packages, and shell wrappers.
 - **Detect Baseline Drift (Rug-Pulls)** — snapshot a server's tools into a versioned baseline, then flag added/removed tools, changed descriptions or schemas, and token growth on later versions (`baseline` + `diff --baseline`, new in v0.9.0).
 - **Gate CI Pipelines** — output terminal tables, JSON, GitHub PR Markdown, or **SARIF 2.1.0** (for GitHub Code Scanning) with `--max-tokens` and `--fail-on` exit codes.
 
@@ -28,7 +28,7 @@ Audit any MCP server in one command: how many context tokens it burns every turn
 No install needed (Node >= 20):
 
 ```bash
-# Health-check your local MCP setup (Claude, Cursor, VS Code, Windsurf, Gemini CLI configs)
+# Health-check your local MCP setup (Claude, Cursor, VS Code, Windsurf, Gemini CLI, Continue configs)
 npx -y @ha282504/mcp-scope doctor
 
 # Audit any live stdio MCP server — token cost, schema lint, tool-poisoning scan
@@ -108,7 +108,7 @@ npx @ha282504/mcp-scope inspect --max-tokens 3000 --fail-on high -- npx -y @mode
 # 4. One-command local environment & multi-client MCP health check
 npx @ha282504/mcp-scope doctor --live
 
-# 5. Audit a specific MCP config (Claude Desktop, .mcp.json, Cursor, VS Code, Windsurf, Gemini CLI)
+# 5. Audit a specific MCP config (Claude Desktop, .mcp.json, Cursor, VS Code, Windsurf, Gemini CLI, Continue)
 npx @ha282504/mcp-scope audit-config ./claude_desktop_config.json --live
 
 # 6. Offline scan of an exported tools/list JSON manifest (fast CI)
@@ -128,11 +128,11 @@ npm install -D @ha282504/mcp-scope
 Real output — `mcp-scope` auditing itself (`mcp-scope inspect --max-tokens 1500 --fail-on low -- node dist/cli.js mcp`), trimmed:
 
 ```text
-mcp-scope v0.9.0  |  mcp-scope@0.9.0
+mcp-scope v0.10.0  |  mcp-scope@0.10.0
 ------------------------------------------------------------------------
   Health Score : 100/100 (Grade A)    Transport: stdio    Duration: 103ms
   Capabilities : 5 tools, 0 resources, 0 prompts
-  Token Cost   : ~1,125 tokens/turn (avg 225/tool, est. ~$10.13/mo @ 100 turns/day)
+  Token Cost   : ~818 tokens/turn (avg 164/tool, est. ~$7.36/mo @ 100 turns/day)
   Token Budget : OK (limit: 1,500)
   Findings     : 0 critical, 0 high, 0 medium, 0 low
 
@@ -259,8 +259,8 @@ Run `mcp-scope init` to generate a starter `mcp-scope.config.json` for rule seve
 ### Client Config Security (`CFG`)
 | Rule | Severity | Description |
 | --- | --- | --- |
-| `CFG-001` | CRITICAL | Hardcoded API key, token, or secret in `env` block |
-| `CFG-002` | MEDIUM | Unpinned `npx` package (missing explicit semver version) |
+| `CFG-001` | CRITICAL | Hardcoded API key, token, or secret in `env`, `headers`, or command `args` (arguments are audit-only) |
+| `CFG-002` | MEDIUM | Unpinned `npx`, `uvx` or `bunx` package. Pin with `uvx --from pkg==1.2.3 cmd` or `bunx pkg@1.2.3`. Automatic pinning is limited to `npx`. |
 | `CFG-003` | HIGH | Shell wrapper (`sh`, `bash`, `cmd`, `powershell`) used to launch server |
 | `CFG-004` | MEDIUM | Malformed server entry (missing both `command` and `url`) |
 | `CFG-005` | MEDIUM | Unencrypted `http://` remote MCP server (non-localhost) |
@@ -277,7 +277,7 @@ Run `mcp-scope init` to generate a starter `mcp-scope.config.json` for rule seve
 
 ### `mcp-scope doctor`
 
-Run a single command to verify your local Node.js / `npm` / `npx` toolchain, auto-discover all Claude Desktop, Claude Code, Cursor, VS Code, Windsurf, and Gemini CLI MCP configs, audit them (optionally probing live servers with `--live`), and print a prioritized fix checklist:
+Run a single command to verify your local Node.js / `npm` / `npx` toolchain, auto-discover all Claude Desktop, Claude Code, Cursor, VS Code, Windsurf, Gemini CLI, and Continue (JSON files in `.continue/mcpServers/`) MCP configs, audit them (optionally probing live servers with `--live`), and print a prioritized fix checklist:
 
 ```bash
 # Static check across all discovered local MCP configs
@@ -300,7 +300,7 @@ Add `mcp-scope` as an MCP server (`io.github.TopiTAP/mcp-scope` in `server.json`
   "mcpServers": {
     "mcp-scope": {
       "command": "npx",
-      "args": ["-y", "@ha282504/mcp-scope@0.9.0", "mcp"]
+      "args": ["-y", "@ha282504/mcp-scope@0.10.0", "mcp"]
     }
   }
 }
@@ -361,7 +361,7 @@ steps:
       node-version: 22
 
   - name: Audit MCP server with mcp-scope
-    uses: TopiTAP/mcp-scope@v0.9.0
+    uses: TopiTAP/mcp-scope@v0.10.0
     with:
       mode: inspect
       command: node ./dist/server.js
@@ -394,6 +394,7 @@ steps:
 - [x] `v0.7.0` — `mcp-scope fix` & `doctor --fix` auto-remediation, `run_mcp_doctor` MCP tool, and automated GitHub Release workflow
 - [x] `v0.8.0` — MCP Registry auto-publish in the release workflow, Windsurf + Gemini CLI config discovery, and macOS CI
 - [x] `v0.9.0` — Baseline/drift (rug-pull) detection: `baseline` snapshots + `diff --baseline` DRIFT rules, richer MCP tool descriptions
+- [x] `v0.10.0` — Community release: SCHEMA-011 enum rule, manifest/CLI validation fixes, trimmed tool descriptions (~818 tokens/turn), MCP protocol-version negotiation
 
 ## Try it on Glama
 

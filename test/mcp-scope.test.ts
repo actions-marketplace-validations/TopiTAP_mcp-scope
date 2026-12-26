@@ -389,6 +389,43 @@ describe('stdio MCP client & live inspection', () => {
 });
 
 describe('offline manifest scanner & config auditor', () => {
+  it('reports secret arguments by index without exposing values in other findings', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mcp-scope-args-'));
+    try {
+      const path = join(dir, 'mcp.json');
+      const key = 'synthetic-value-123456';
+      const token = 'ghp_' + 'a'.repeat(24);
+      const args = ['--api-key', key, '--token=another-synthetic-value', token];
+      writeFileSync(path, JSON.stringify({ mcpServers: { example: { command: 'npx', args } } }));
+      const report = await auditConfigFile(path, { failOn: 'critical' });
+      assert.equal(report.passed, false);
+      const targets = report.findings.filter(f => f.ruleId === 'CFG-001').map(f => f.target);
+      assert.deepEqual(targets.sort(), [1, 2, 3].map(i => `server:example.args[${i}]`));
+      for (const secret of [key, 'another-synthetic-value', token]) {
+        assert.ok(!JSON.stringify(report).includes(secret));
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('ignores placeholder arguments, paths, short values and unrelated flags', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mcp-scope-args-'));
+    try {
+      const path = join(dir, 'mcp.json');
+      const args = [
+        '--api-key=${API_KEY}', '--token', '<your-token>', '--password', 'short',
+        '--port', '8080', '--verbose', '--token-file', 'config/credentials.txt',
+        '--secret', '/home/example/config.txt', '--token', '--another-long-option',
+      ];
+      writeFileSync(path, JSON.stringify({ servers: { example: { command: 'node', args } } }));
+      const report = await auditConfigFile(path, { failOn: 'critical' });
+      assert.ok(!report.findings.some(f => f.ruleId === 'CFG-001'));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('rejects malformed manifest collections and entries instead of reporting a clean scan', () => {
     const directory = mkdtempSync(join(tmpdir(), 'mcp-scope-invalid-manifest-'));
     const file = join(directory, 'manifest.json');
@@ -445,6 +482,53 @@ describe('offline manifest scanner & config auditor', () => {
     assert.equal(report.counts.tools, 1);
     assert.equal(report.passed, true);
     assert.equal(report.grade, 'A');
+  });
+
+  it('checks uvx and bunx package selectors without mistaking server options for packages', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'runner-pins-'));
+    const path = join(dir, '.mcp.json');
+    try {
+      const mcpServers = {
+        bare: { command: 'uvx', args: ['--quiet', 'fetch', '--from', 'ignored'] },
+        from: { command: '/bin/uvx', args: ['--python', '3.12', '--from', 'tools[cli]>=2', 'run'] },
+        bun: { command: 'bunx', args: ['--bun', '@scope/pkg@latest'] },
+        alias: { command: 'bunx', args: ['-p', 'typescript', 'tsc'] },
+        exact: { command: 'uvx', args: ['fetch@1.2.3'] },
+        python: { command: 'uvx', args: ['--from=tools[cli]==1.2.3', 'run'] },
+        direct: { command: 'uvx', args: ['fetch==1.2.3'] },
+        scoped: { command: 'bunx', args: ['--package', '@scope/pkg@1.2.3', 'run'] },
+        pinned: { command: 'bunx', args: ['pkg@1.0.0-beta.2'] },
+      };
+      writeFileSync(path, JSON.stringify({ mcpServers }));
+      const report = await auditConfigFile(path);
+      const hits = report.findings.filter((f) => f.ruleId === 'CFG-002');
+      assert.deepEqual(hits.map((f) => f.target).sort(), ['server:alias', 'server:bare', 'server:bun', 'server:from']);
+      assert.ok(hits.some((f) => f.suggestion?.includes('tools[cli]==1.0.0')));
+      assert.ok(hits.some((f) => f.suggestion?.includes('@scope/pkg@1.0.0')));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('skips uvx and bunx without any registry lookup during pinning', async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'manual-pins-'));
+    const path = join(dir, '.mcp.json');
+    const lookup = t.mock.method(globalThis, 'fetch', async () => { throw new Error('unexpected lookup'); });
+    try {
+      const original = JSON.stringify({ mcpServers: {
+        py: { command: 'uvx', args: ['--from', 'fetch', 'run'] },
+        js: { command: 'bunx', args: ['pkg'] },
+      } });
+      writeFileSync(path, original);
+      const report = await fixMcpConfigFile(path, { dryRun: true, pinVersions: true });
+      assert.equal(lookup.mock.callCount(), 0);
+      assert.equal(report.modified, false);
+      assert.equal(readFileSync(path, 'utf8'), original);
+      assert.ok(report.skippedNotes.some((note) => note.includes('uvx') && note.includes('fetch==')));
+      assert.ok(report.skippedNotes.some((note) => note.includes('bunx') && note.includes('pkg@')));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('audits MCP config for hardcoded secrets, unpinned npx, shell wrapper, and HTTP URL', async () => {
@@ -1281,6 +1365,50 @@ describe('mcp-scope built-in MCP server mode (mcp-scope mcp)', () => {
   });
 });
 
+describe('mcp-scope protocol version negotiation', () => {
+  it('echoes supported client versions and offers 2025-03-26 otherwise', async () => {
+    const { spawn } = await import('node:child_process');
+    const handshake = (requested: string) =>
+      new Promise<{ protocolVersion?: string; tools?: unknown[] }>((resolveDone, rejectDone) => {
+        const proc = spawn(process.execPath, [CLI_ENTRY, 'mcp'], { stdio: ['pipe', 'pipe', 'pipe'] });
+        const timer = setTimeout(() => { proc.kill(); rejectDone(new Error('handshake timed out')); }, 5000);
+        let buf = '';
+        const seen: Record<number, Record<string, unknown>> = {};
+        proc.stdout.on('data', (chunk: Buffer) => {
+          buf += chunk.toString('utf8');
+          const lines = buf.split('\n');
+          buf = lines.pop() ?? '';
+          for (const line of lines) {
+            if (!line.trim()) continue;
+            const msg = JSON.parse(line) as { id?: number; result?: Record<string, unknown> };
+            if (msg.id && msg.result) seen[msg.id] = msg.result;
+          }
+          if (seen[1] && seen[2]) {
+            clearTimeout(timer);
+            proc.stdin.end();
+            proc.kill();
+            resolveDone({
+              protocolVersion: seen[1].protocolVersion as string,
+              tools: seen[2].tools as unknown[],
+            });
+          }
+        });
+        proc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: requested, capabilities: {}, clientInfo: { name: 'test', version: '1.0' } } })}\n`);
+        proc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} })}\n`);
+        proc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })}\n`);
+      });
+
+    for (const version of ['2024-11-05', '2025-03-26', '2025-06-18']) {
+      const res = await handshake(version);
+      assert.equal(res.protocolVersion, version);
+      assert.equal(res.tools?.length, 5);
+    }
+    const future = await handshake('2026-07-28');
+    assert.equal(future.protocolVersion, '2025-03-26');
+    assert.equal(future.tools?.length, 5);
+  });
+});
+
 describe('mcp-scope doctor & Official MCP Registry readiness', () => {
   it('auto-discovers multi-client MCP configs and builds a prioritized fix checklist', async () => {
     const tmpRoot = mkdtempSync(join(tmpdir(), 'mcp-scope-doctor-'));
@@ -1437,6 +1565,52 @@ describe('mcp-scope doctor & Official MCP Registry readiness', () => {
       assert.equal(doctorReport.summary.configsFound, 3);
       assert.equal(doctorReport.summary.totalServers, 3);
       assert.ok(doctorReport.checklist.some((item) => item.ruleId === 'CFG-005'));
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('discovers Continue JSON configs in .continue/mcpServers and labels them', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'mcp-scope-continue-'));
+    const cwd = join(tmpRoot, 'workspace');
+    const home = join(tmpRoot, 'home');
+    const continueDir = join(cwd, '.continue', 'mcpServers');
+    const continuePath = join(continueDir, 'mcp.json');
+    mkdirSync(continueDir, { recursive: true });
+    mkdirSync(home, { recursive: true });
+
+    try {
+      writeFileSync(
+        continuePath,
+        JSON.stringify({
+          mcpServers: {
+            continue_memory: {
+              command: 'npx',
+              args: ['-y', '@modelcontextprotocol/server-memory'],
+            },
+          },
+        }),
+      );
+      // Continue's YAML block files are not JSON, and a folder is not a config file.
+      writeFileSync(join(continueDir, 'playwright-mcp.yaml'), 'name: Playwright\nversion: 0.0.1\nschema: v1\n');
+      mkdirSync(join(continueDir, 'nested.json'));
+
+      const discovered = discoverMcpConfigPaths(cwd, home);
+      assert.deepEqual(
+        discovered.filter((p) => p.startsWith(cwd)),
+        [continuePath],
+      );
+      assert.equal(
+        identifyMcpConfigClient(continuePath, cwd, home),
+        'Continue (.continue/mcpServers/mcp.json)',
+      );
+
+      const report = await auditConfigFile(continuePath);
+      assert.equal(report.servers[0]?.name, 'continue_memory');
+      assert.ok(report.findings.some((f) => f.ruleId === 'CFG-002'));
+
+      const doctorReport = await runDoctor({ cwd, homeDir: home, skipBinaryChecks: true });
+      assert.ok(doctorReport.checklist.some((item) => item.ruleId === 'CFG-002'));
     } finally {
       rmSync(tmpRoot, { recursive: true, force: true });
     }
